@@ -2,7 +2,7 @@ import streamlit as st
 from sqlalchemy import func, or_
 from quality_repository import TAG
 from database import get_session
-from models import *
+from models import ProductionStages, ProductionTasks, QualityChecks
 
 st.set_page_config(page_title="Контроль качества", page_icon="🧪", layout="wide")
 

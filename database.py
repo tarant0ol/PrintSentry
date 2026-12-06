@@ -12,9 +12,5 @@ engine = create_engine(DATABASE_URL, echo=False)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 def get_session():
+    """Открывает сессию БД; за её закрытие и транзакцию отвечает вызывающий код."""
     return SessionLocal()
-
-# def init_db():
-#     # Import models before create_all so SQLAlchemy knows all tables.
-#     import models  # noqa: F401
-#     # Base.metadata.create_all(bind=engine)

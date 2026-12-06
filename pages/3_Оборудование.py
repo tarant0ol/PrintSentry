@@ -1,7 +1,7 @@
 import streamlit as st
 import pandas as pd
-from database import  get_session
-from models import *
+from database import get_session
+from models import Equipment, EquipmentModels, EquipmentType, ProductionStages, ProductionTasks, StageEquipment
 from sqlalchemy import select
 
 st.set_page_config(page_title="Оборудование", layout="wide")

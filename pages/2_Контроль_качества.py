@@ -7,6 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from database import get_session
 from models import DefectType, Employees, QualityChecks
 import quality_repository as repo
+import curing_profile
 
 st.set_page_config(page_title="Контроль качества", layout="wide")
 st.title("Контроль качества")
@@ -18,6 +19,7 @@ RESULTS = {"Passed": "Продолжить — дефектов не обнар�
 
 
 def action(function, *args):
+    """Выполняет действие в транзакции и обновляет страницу только после успешной записи."""
     try:
         with get_session() as writer, writer.begin():
             function(writer, *args)
@@ -31,6 +33,7 @@ def action(function, *args):
 
 
 def form(key, employees, defects, manual=False):
+    """Показывает форму осмотра и возвращает заполненные данные после отправки."""
     with st.form(key):
         operator = st.selectbox("Оператор", employees, format_func=employees.get, index=None)
         found = st.multiselect("Обнаруженные дефекты", defects, format_func=defects.get)
@@ -46,6 +49,7 @@ def form(key, employees, defects, manual=False):
 
 
 def replay(session):
+    """Показывает маршрут одной детали и доступные оператору действия на текущей стадии."""
     st.caption("Симуляция одной детали по историческим данным. Производственные статусы не меняются.")
     tasks = {t.task_id: f"Заказ №{t.order_product.order_id} · позиция №{t.order_product_id} · задание №{t.task_id}"
              for t in repo.single_tasks(session)}
@@ -62,6 +66,22 @@ def replay(session):
         st.warning("Маршрут на паузе: требуется осмотр или зарегистрирован брак.")
     if current:
         st.subheader(current.stage_name)
+        if current.stage_name == curing_profile.OPERATION:
+            for assignment in current.stage_equipment:
+                profile = curing_profile.describe(current, assignment)
+                st.write("Профиль дозасветки:", profile["версия"] or "не подобран",
+                         "·", profile["установка"] or "установка неизвестна",
+                         "·", profile["материал"] or "материал неизвестен")
+                if profile["версия"]:
+                    st.caption(profile["источник"])
+                    for name, unit in curing_profile.PARAMETERS.items():
+                        limits = [r for r in assignment.stage_requirements
+                                  if current.start_time and r.time and r.time <= current.start_time
+                                  and r.equipment_parameter and r.equipment_parameter.name == name
+                                  and r.equipment_parameter.unit and r.equipment_parameter.unit.designation == unit]
+                        bounds = (f"{limits[0].min_value}–{limits[0].max_value}"
+                                  if len(limits) == 1 else "нет однозначного диапазона")
+                        st.write(f"{name} ({unit}): {bounds}")
         if not current.end_time:
             st.info("В истории пока нет события завершения этой стадии.")
         if st.button("Проиграть завершение стадии", disabled=blocked or not current.end_time):
@@ -77,7 +97,13 @@ def replay(session):
         with st.expander(f"{origin} №{check.check_id} · {check.stage.stage_name} · {data['state']}", expanded=active):
             if "evidence" in data:
                 st.caption(f"Версия правила: {data['version']}")
+                shown_profiles = []
                 for row in data["evidence"]:
+                    profile = row.get("профиль")
+                    if profile and profile not in shown_profiles:
+                        st.caption(f"Учебный профиль: {profile['версия'] or 'не подобран'} · "
+                                   f"{profile['установка']} · {profile['материал']}")
+                        shown_profiles.append(profile)
                     st.write(row.get("параметр", "Профиль стадии"), "—", row["статус"], "·", row["причина"])
                     if "факт" in row:
                         st.caption(f"Факт: {row['факт']} {row['единица']} · границы: {row['границы']}")
@@ -120,6 +146,7 @@ def replay(session):
 
 
 def original_history(session):
+    """Показывает исходные проверки без записей проигрывателя."""
     checks = session.scalars(select(QualityChecks).order_by(QualityChecks.check_date))
     rows = [{"Стадия": c.stage_id, "Дата": c.check_date,
              "Ответственный": c.employee.full_name if c.employee else None,

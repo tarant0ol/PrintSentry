@@ -9,16 +9,18 @@ from sqlalchemy.pool import StaticPool
 from streamlit.testing.v1 import AppTest
 
 import quality_repository as repo
+import curing_profile
 from models import (
     Base, DefectParameters, DefectType, Employees, EquipmentParameters, OrderProducts,
     ProductionStages, ProductionTasks, QualityResults, StageEquipment, StageParameters,
-    StageRequirements, Units,
+    StageRequirements, Units, Equipment, EquipmentModels, Materials, MaterialBatches,
 )
 from quality_engine import compare, DEVIATION, OK, UNKNOWN
 
 
 class Rules(unittest.TestCase):
     def test_inclusive_and_missing(self):
+        """Проверяет включительные границы и обработку непригодных данных."""
         for value, expected in [("2", OK), ("4", OK), ("1.99", DEVIATION), ("4.01", DEVIATION),
                                 (None, UNKNOWN), ("NaN", UNKNOWN), ("abc", UNKNOWN)]:
             with self.subTest(value=value):
@@ -29,6 +31,7 @@ class Rules(unittest.TestCase):
 
 class Workflow(unittest.TestCase):
     def setUp(self):
+        """Создаёт изолированное учебное задание в базе теста."""
         engine = create_engine("sqlite://", poolclass=StaticPool,
                                connect_args={"check_same_thread": False})
         Base.metadata.create_all(engine)
@@ -52,7 +55,36 @@ class Workflow(unittest.TestCase):
         self.task = task.task_id
         self.stage = self.stages[0].stage_id
 
+    def test_curing_profile_applies_only_to_matching_context(self):
+        """Проверяет применимость профиля, полноту параметров, единицы и время требований."""
+        stage = self.stages[-1]
+        stage.end_time = self.now + timedelta(hours=1)
+        material = Materials(name="Standard Resin Grey", manufacturer="Synthetic Materials Lab")
+        stage.task.material_batch = MaterialBatches(material=material)
+        assignment = StageEquipment(stage=stage, equipment=Equipment(
+            equipment_model=EquipmentModels(name="CureStation C2")))
+        self.s.add(assignment)
+        for name, unit in curing_profile.PARAMETERS.items():
+            parameter = EquipmentParameters(name=name, unit=Units(designation=unit))
+            assignment.stage_requirements.append(StageRequirements(
+                equipment_parameter=parameter, min_value=1, max_value=2, time=self.now))
+            assignment.stage_parameters.append(StageParameters(
+                equipment_parameter=parameter, value="2", time=stage.end_time))
+        self.s.flush()
+        self.assertEqual([r["статус"] for r in repo.assess(stage)], [OK] * 3)
+        assignment.stage_requirements[0].time = stage.end_time
+        assignment.stage_parameters[1].equipment_parameter.unit.designation = "unknown"
+        assignment.stage_requirements.pop()
+        assignment.stage_parameters.pop()
+        self.assertEqual([r["статус"] for r in repo.assess(stage)], [UNKNOWN] * 3)
+        material.name = "Другая смола"
+        rows = repo.assess(stage)
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(rows[0]["профиль"]["версия"])
+        self.assertEqual(rows[0]["статус"], UNKNOWN)
+
     def test_deviation_refusal_and_retry(self):
+        """Проверяет паузу, явный отказ и защиту от повторного события."""
         repo.advance(self.s, self.task, self.stage)
         repo.advance(self.s, self.task, self.stage)
         _, checks, current, blocked = repo.route(self.s, self.task)
@@ -72,6 +104,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(repo.details(check)["evidence"][0]["статус"], DEVIATION)
 
     def test_manual_during_print_and_after_completion(self):
+        """Проверяет ручную регистрацию во время изготовления и после последней стадии."""
         self.stages[0].end_time = None
         defect_ids = [self.defect.defect_type_id]
         with self.assertRaises(ValueError):
@@ -92,6 +125,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(checks[-1].detected_defects), 1)
 
     def test_mixed_and_future_measurements(self):
+        """Проверяет смешанные основания, исключение будущих измерений и ограничение количества."""
         param = EquipmentParameters(name="Второй", unit=Units(designation="s"))
         self.assignment.stage_requirements.append(StageRequirements(
             equipment_parameter=param, min_value=0, max_value=1, time=self.now))
@@ -104,6 +138,7 @@ class Workflow(unittest.TestCase):
             repo.advance(self.s, self.task, self.stage)
 
     def test_operator_page(self):
+        """Проходит в Streamlit сценарий отказа и ручной регистрации дефекта."""
         page = next((Path(__file__).parent / "pages").glob("2_*.py"))
         with patch("database.get_session", sessionmaker(self.s.get_bind())):
             app = AppTest.from_file(str(page), default_timeout=15).run()

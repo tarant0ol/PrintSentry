@@ -3,6 +3,7 @@ import json
 from datetime import datetime
 
 from sqlalchemy import func, select, text
+import curing_profile
 
 from models import (
     DetectedDefects, InspectionTasks, OrderProducts, PredictedDefects, ProductionStages,
@@ -17,11 +18,13 @@ OUTCOMES = ("Passed", "Passed with remarks", "Failed", "Requires reinspection")
 
 
 def single_tasks(session):
+    """Возвращает задания для позиций заказа с одним экземпляром."""
     return session.scalars(select(ProductionTasks).join(OrderProducts)
                            .where(OrderProducts.quantity == 1).order_by(ProductionTasks.task_id)).all()
 
 
 def history(session, task_id):
+    """Возвращает проверки симуляции выбранного задания в порядке создания."""
     return session.scalars(select(QualityChecks).join(ProductionStages)
                            .where(ProductionStages.task_id == task_id,
                                   QualityChecks.comment.startswith(TAG))
@@ -29,14 +32,17 @@ def history(session, task_id):
 
 
 def details(check):
+    """Читает сохранённый снимок из комментария проверки симуляции."""
     return json.loads(check.comment[len(TAG):])
 
 
 def save_details(check, data):
+    """Записывает помеченный снимок решения в комментарий проверки."""
     check.comment = TAG + json.dumps(data, ensure_ascii=False)
 
 
 def route(session, task_id, lock=False):
+    """Возвращает стадии, историю, текущую стадию и признак паузы; при lock блокирует задание в транзакции."""
     stmt = select(ProductionTasks).where(ProductionTasks.task_id == task_id)
     if lock:
         stmt = stmt.with_for_update()
@@ -56,12 +62,21 @@ def route(session, task_id, lock=False):
 
 
 def assess(stage):
+    """Сравнивает доступные к завершению стадии измерения с требованиями и возвращает основания оценки."""
     rows = []
     for assignment in stage.stage_equipment:
+        profile = curing_profile.describe(stage, assignment) if stage.stage_name == curing_profile.OPERATION else None
+        if profile and not profile["версия"]:
+            rows.append({"статус": UNKNOWN, "причина": "Нет профиля для установки и материала",
+                         "профиль": profile, "назначение": assignment.stage_equipment_id})
+            continue
         groups = {}
         for collection, key in ((assignment.stage_requirements, "limits"),
                                 (assignment.stage_parameters, "values")):
             for record in collection:
+                if profile and key == "limits" and (not stage.start_time or
+                        (record.time and record.time > stage.start_time)):
+                    continue
                 if record.time and record.time > stage.end_time:
                     continue
                 group = groups.setdefault(record.equipment_parameter_id, {"limits": [], "values": []})
@@ -69,29 +84,40 @@ def assess(stage):
         if not groups:
             rows.append({"статус": UNKNOWN, "причина": "Нет профиля для назначения оборудования",
                          "назначение": assignment.stage_equipment_id})
+        seen_names = set()
         for group in groups.values():
             limits, values = group["limits"], group["values"]
             parameter = (limits or values)[0].equipment_parameter
             unit = parameter.unit.designation if parameter and parameter.unit else None
+            name = parameter.name if parameter else None
+            seen_names.add(name)
             bounds = [(str(r.min_value), str(r.max_value)) for r in limits]
             for sample in values or [None]:
                 value = sample.value if sample else None
                 status, reason = compare(value, bounds, unit)
+                if profile and name in curing_profile.PARAMETERS and unit != curing_profile.PARAMETERS[name]:
+                    status, reason = UNKNOWN, "Единица измерения не совпадает с профилем"
                 if (sample and not sample.time) or any(not r.time for r in limits):
                     status, reason = UNKNOWN, "Неизвестно время измерения или требования"
                 candidates = {}
                 if status == DEVIATION and parameter:
                     candidates = {d.defect_type_id: d.defect_type.name or f"Тип №{d.defect_type_id}" for d in parameter.defect_parameters
                                   if d.defect_type is not None}
-                rows.append({"параметр": parameter.name if parameter else None, "факт": value,
+                rows.append({"параметр": name, "факт": value,
+                             **({"профиль": profile} if profile else {}),
                              "границы": bounds, "единица": unit, "статус": status, "причина": reason,
                              "измерение": sample.stage_parameter_id if sample else None,
                              "требование": limits[0].stage_requirement_id if len(limits) == 1 else None,
                              "возможные дефекты": candidates})
+        if profile:
+            for name in sorted(curing_profile.PARAMETERS.keys() - seen_names):
+                rows.append({"параметр": name, "статус": UNKNOWN, "профиль": profile,
+                             "причина": "Обязательный параметр профиля отсутствует"})
     return rows or [{"статус": UNKNOWN, "причина": "Нет профиля стадии"}]
 
 
 def new_check(session, stage, source, state, **fields):
+    """Добавляет проверку в сессию и создаёт задание на осмотр, если он назначен."""
     check = QualityChecks(stage_id=stage.stage_id, check_date=datetime.now())
     save_details(check, {"source": source, "state": state, **fields})
     session.add(check)
@@ -101,6 +127,7 @@ def new_check(session, stage, source, state, **fields):
 
 
 def advance(session, task_id, stage_id):
+    """Оценивает завершение текущей стадии; повторное событие не создаёт вторую проверку."""
     _, checks, current, blocked = route(session, task_id, lock=True)
     if any(c.stage_id == stage_id and details(c)["source"] == "auto" for c in checks):
         return
@@ -129,6 +156,7 @@ def advance(session, task_id, stage_id):
 
 
 def finish(session, check, employee, outcome, defect_ids, note):
+    """Закрывает осмотр с решением или отказом; при необходимости назначает повторный осмотр."""
     data = details(check)
     if data["state"] not in (OPEN, TAKEN):
         raise ValueError("Задание уже закрыто.")
@@ -152,6 +180,7 @@ def finish(session, check, employee, outcome, defect_ids, note):
 
 
 def inspect(session, task_id, check_id, employee, outcome, defect_ids, note):
+    """Принимает или закрывает задание на осмотр под блокировкой производственного задания."""
     _, checks, _, _ = route(session, task_id, lock=True)
     check = next((c for c in checks if c.check_id == check_id), None)
     if check is None:
@@ -167,6 +196,7 @@ def inspect(session, task_id, check_id, employee, outcome, defect_ids, note):
 
 
 def report(session, task_id, stage_id, employee, outcome, defect_ids, note, token):
+    """Регистрирует ручное наблюдение и итог осмотра; повтор запроса с тем же токеном игнорируется."""
     stages, checks, current, _ = route(session, task_id, lock=True)
     if any(details(c).get("request") == token for c in checks):
         return

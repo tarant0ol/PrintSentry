@@ -8,6 +8,7 @@ UNKNOWN = "Недостаточно данных"
 
 
 def number(value):
+    """Возвращает конечное десятичное число или None, если значение непригодно для сравнения."""
     try:
         result = Decimal(str(value))
     except InvalidOperation:
@@ -16,7 +17,7 @@ def number(value):
 
 
 def compare(value, ranges, unit):
-    """Диапазон и измерение уже сопоставлены по назначению оборудования и параметру."""
+    """Возвращает статус и причину сравнения с единственным включительным диапазоном."""
     if len(ranges) != 1:
         return UNKNOWN, "Нет однозначного диапазона"
     low, high = map(number, ranges[0])

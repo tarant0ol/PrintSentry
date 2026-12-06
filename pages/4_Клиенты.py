@@ -1,7 +1,7 @@
 import streamlit as st
 import pandas as pd
-from database import  get_session
-from models import *
+from database import get_session
+from models import Clients
 
 st.set_page_config(page_title="Клиенты", layout="wide")
 st.title("Клиенты")
