@@ -1,5 +1,6 @@
 import streamlit as st
-from sqlalchemy import func
+from sqlalchemy import func, or_
+from quality_repository import TAG
 from database import get_session
 from models import *
 
@@ -15,7 +16,9 @@ with get_session() as session:
         ProductionTasks.status == "В работе"
     ).count()
     stages_count = session.query(func.count(ProductionStages.stage_id)).scalar() or 0
-    checks_count = session.query(func.count(QualityChecks.check_id)).scalar() or 0
+    checks_count = session.query(func.count(QualityChecks.check_id)).filter(
+        or_(QualityChecks.comment.is_(None), ~QualityChecks.comment.startswith(TAG))
+    ).scalar() or 0
 
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Всего заказов", orders_count)
