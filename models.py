@@ -65,6 +65,7 @@ class DefectType(Base):
     defect_recomendation_links: Mapped[list['DefectRecomendationLinks']] = relationship('DefectRecomendationLinks', back_populates='defect_type')
     defect_parameters: Mapped[list['DefectParameters']] = relationship('DefectParameters', back_populates='defect_type')
     detected_defects: Mapped[list['DetectedDefects']] = relationship('DetectedDefects', back_populates='defect_type')
+    predicted_defects: Mapped[list['PredictedDefects']] = relationship('PredictedDefects', back_populates='defect_type')
 
 
 class EquipmentType(Base):
@@ -410,6 +411,8 @@ class QualityChecks(Base):
     result: Mapped[Optional['QualityResults']] = relationship('QualityResults', back_populates='quality_checks')
     stage: Mapped[Optional['ProductionStages']] = relationship('ProductionStages', back_populates='quality_checks')
     detected_defects: Mapped[list['DetectedDefects']] = relationship('DetectedDefects', back_populates='check')
+    inspection_tasks: Mapped[list['InspectionTasks']] = relationship('InspectionTasks', back_populates='check')
+    stage_risk_assessments: Mapped[list['StageRiskAssessments']] = relationship('StageRiskAssessments', back_populates='check')
 
 
 class StageEquipment(Base):
@@ -449,6 +452,21 @@ class DetectedDefects(Base):
     defect_type: Mapped['DefectType'] = relationship('DefectType', back_populates='detected_defects')
 
 
+class InspectionTasks(Base):
+    __tablename__ = 'inspection_tasks'
+    __table_args__ = (
+        ForeignKeyConstraint(['check_id'], ['quality_checks.check_id'], ondelete='RESTRICT', onupdate='CASCADE', name='inspection_tasks_quality_checks_fk'),
+        PrimaryKeyConstraint('inspection_task_id', name='inspection_tasks_pk')
+    )
+
+    inspection_task_id: Mapped[int] = mapped_column(Integer, Identity(always=True, start=1, increment=1, minvalue=1, maxvalue=2147483647, cycle=False, cache=1), primary_key=True, autoincrement=True)
+    check_id: Mapped[Optional[int]] = mapped_column(Integer)
+    created_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime)
+    closed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime)
+
+    check: Mapped[Optional['QualityChecks']] = relationship('QualityChecks', back_populates='inspection_tasks')
+
+
 class StageParameters(Base):
     __tablename__ = 'stage_parameters'
     __table_args__ = (
@@ -465,6 +483,7 @@ class StageParameters(Base):
 
     equipment_parameter: Mapped[Optional['EquipmentParameters']] = relationship('EquipmentParameters', back_populates='stage_parameters')
     stage_equipment: Mapped[Optional['StageEquipment']] = relationship('StageEquipment', back_populates='stage_parameters')
+    risk_evidence: Mapped[list['RiskEvidence']] = relationship('RiskEvidence', back_populates='stage_parameter')
 
 
 class StageRequirements(Base):
@@ -472,10 +491,10 @@ class StageRequirements(Base):
     __table_args__ = (
         ForeignKeyConstraint(['equipment_parameter_id'], ['equipment_parameters.equipment_parameter_id'], ondelete='RESTRICT', onupdate='CASCADE', name='stage_requirements_equipment_parameters_fk'),
         ForeignKeyConstraint(['stage_equipment_id'], ['stage_equipment.stage_equipment_id'], ondelete='RESTRICT', onupdate='CASCADE', name='stage_requirements_stage_equipment_fk'),
-        PrimaryKeyConstraint('stage_reqiurements_id', name='stage_requirements_pk')
+        PrimaryKeyConstraint('stage_requirement_id', name='stage_requirements_pk')
     )
 
-    stage_reqiurements_id: Mapped[int] = mapped_column(Integer, Identity(always=True, start=1, increment=1, minvalue=1, maxvalue=2147483647, cycle=False, cache=1), primary_key=True, autoincrement=True)
+    stage_requirement_id: Mapped[int] = mapped_column(Integer, Identity(always=True, start=1, increment=1, minvalue=1, maxvalue=2147483647, cycle=False, cache=1), primary_key=True, autoincrement=True)
     stage_equipment_id: Mapped[Optional[int]] = mapped_column(Integer)
     equipment_parameter_id: Mapped[Optional[int]] = mapped_column(Integer)
     min_value: Mapped[Optional[decimal.Decimal]] = mapped_column(Numeric)
@@ -484,3 +503,58 @@ class StageRequirements(Base):
 
     equipment_parameter: Mapped[Optional['EquipmentParameters']] = relationship('EquipmentParameters', back_populates='stage_requirements')
     stage_equipment: Mapped[Optional['StageEquipment']] = relationship('StageEquipment', back_populates='stage_requirements')
+    risk_evidence: Mapped[list['RiskEvidence']] = relationship('RiskEvidence', back_populates='stage_requirement')
+
+
+class StageRiskAssessments(Base):
+    __tablename__ = 'stage_risk_assessments'
+    __table_args__ = (
+        ForeignKeyConstraint(['check_id'], ['quality_checks.check_id'], ondelete='RESTRICT', onupdate='CASCADE', name='stage_risk_assessments_quality_checks_fk'),
+        PrimaryKeyConstraint('assessment_id', name='stage_risk_assessments_pk')
+    )
+
+    assessment_id: Mapped[int] = mapped_column(Integer, Identity(always=True, start=1, increment=1, minvalue=1, maxvalue=2147483647, cycle=False, cache=1), primary_key=True, autoincrement=True)
+    check_id: Mapped[Optional[int]] = mapped_column(Integer)
+    assessed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime)
+    risk_score: Mapped[Optional[decimal.Decimal]] = mapped_column(Numeric)
+    inspection_threshold: Mapped[Optional[decimal.Decimal]] = mapped_column(Numeric)
+    rule_version: Mapped[Optional[str]] = mapped_column(String)
+
+    check: Mapped[Optional['QualityChecks']] = relationship('QualityChecks', back_populates='stage_risk_assessments')
+    predicted_defects: Mapped[list['PredictedDefects']] = relationship('PredictedDefects', back_populates='assessment')
+    risk_evidence: Mapped[list['RiskEvidence']] = relationship('RiskEvidence', back_populates='assessment')
+
+
+class PredictedDefects(Base):
+    __tablename__ = 'predicted_defects'
+    __table_args__ = (
+        ForeignKeyConstraint(['assessment_id'], ['stage_risk_assessments.assessment_id'], ondelete='RESTRICT', onupdate='CASCADE', name='predicted_defects_stage_risk_assessments_fk'),
+        ForeignKeyConstraint(['defect_type_id'], ['defect_type.defect_type_id'], ondelete='RESTRICT', onupdate='CASCADE', name='predicted_defects_defect_type_fk'),
+        PrimaryKeyConstraint('predicted_defect_id', name='predicted_defects_pk')
+    )
+
+    predicted_defect_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    assessment_id: Mapped[Optional[int]] = mapped_column(Integer)
+    defect_type_id: Mapped[Optional[int]] = mapped_column(Integer)
+
+    assessment: Mapped[Optional['StageRiskAssessments']] = relationship('StageRiskAssessments', back_populates='predicted_defects')
+    defect_type: Mapped[Optional['DefectType']] = relationship('DefectType', back_populates='predicted_defects')
+
+
+class RiskEvidence(Base):
+    __tablename__ = 'risk_evidence'
+    __table_args__ = (
+        ForeignKeyConstraint(['assessment_id'], ['stage_risk_assessments.assessment_id'], ondelete='RESTRICT', onupdate='CASCADE', name='risk_evidence_stage_risk_assessments_fk'),
+        ForeignKeyConstraint(['stage_parameter_id'], ['stage_parameters.stage_parameter_id'], ondelete='RESTRICT', onupdate='CASCADE', name='risk_evidence_stage_parameters_fk'),
+        ForeignKeyConstraint(['stage_requirement_id'], ['stage_requirements.stage_requirement_id'], ondelete='RESTRICT', onupdate='CASCADE', name='risk_evidence_stage_requirements_fk'),
+        PrimaryKeyConstraint('evidence_id', name='risk_evidence_pk')
+    )
+
+    evidence_id: Mapped[int] = mapped_column(Integer, Identity(always=True, start=1, increment=1, minvalue=1, maxvalue=2147483647, cycle=False, cache=1), primary_key=True, autoincrement=True)
+    assessment_id: Mapped[Optional[int]] = mapped_column(Integer)
+    stage_parameter_id: Mapped[Optional[int]] = mapped_column(Integer)
+    stage_requirement_id: Mapped[Optional[int]] = mapped_column(Integer)
+
+    assessment: Mapped[Optional['StageRiskAssessments']] = relationship('StageRiskAssessments', back_populates='risk_evidence')
+    stage_parameter: Mapped[Optional['StageParameters']] = relationship('StageParameters', back_populates='risk_evidence')
+    stage_requirement: Mapped[Optional['StageRequirements']] = relationship('StageRequirements', back_populates='risk_evidence')
