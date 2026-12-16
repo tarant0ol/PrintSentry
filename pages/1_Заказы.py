@@ -1,7 +1,7 @@
 import streamlit as st
 import pandas as pd
 from database import get_session
-from models import *
+from models import MaterialBatches, Materials, OrderProducts, Orders, ProductionStages, ProductionTasks, Products
 from sqlalchemy import select
 
 st.set_page_config(page_title="Заказы", layout="wide")
@@ -36,6 +36,7 @@ with get_session() as session:
     ]
 
 
+product_rows = []
 if rows:
     st.dataframe(pd.DataFrame(rows), width='stretch', hide_index=True)
     selected = st.selectbox("Выберите заказ", [r["Номер"] for r in rows])
@@ -74,13 +75,11 @@ if product_rows:
             ProductionStages.end_time,
             ProductionStages.status,
             Materials.name,
-            # StageEquipment.equipment_id
         )
         .select_from(ProductionTasks)
         .outerjoin(ProductionStages,  ProductionTasks.task_id == ProductionStages.task_id)
         .join(MaterialBatches, ProductionTasks.material_batch_id == MaterialBatches.batch_id)
         .join(Materials, MaterialBatches.material_id == Materials.material_id)
-        # .join(StageEquipment, ProductionStages.stage_id == StageEquipment.stage_id)
         .where(ProductionTasks.task_id == selected)
     )
     st.subheader(f"Задание {selected}")
@@ -93,7 +92,6 @@ if product_rows:
             "Время завершения": stage.end_time,
             "Статус стадии": stage.status,
             "Наим. материала": stage.name,
-            # "Используемое оборудование": stage.equipment_id
         } for stage in stages]
 
     if stage_rows:

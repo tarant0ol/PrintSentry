@@ -1,87 +1,33 @@
-from dataclasses import dataclass
+﻿"""Объяснимая проверка синтетических параметров без оценки вероятности."""
+from decimal import Decimal, InvalidOperation
+
+RULES_VERSION = "range-v1"
+OK = "В диапазоне"
+DEVIATION = "Отклонение"
+UNKNOWN = "Недостаточно данных"
 
 
-@dataclass
-class Finding:
-    parameter_code: str
-    actual_value: float | None
-    expected_range: str
-    severity: str
-    explanation: str
-    recommendation: str
+def number(value):
+    """Возвращает конечное десятичное число или None, если значение непригодно для сравнения."""
+    try:
+        result = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return result if result.is_finite() else None
 
 
-@dataclass
-class Evaluation:
-    status: str
-    summary: str
-    findings: list[Finding]
-
-
-# DEMO ONLY: replace these example ranges with values from validated
-# technological regulations for the exact resin, printer and process.
-RULES_VERSION = "demo-1.0"
-LIMITS = {
-    "exposure_time": {
-        "min": 2.0, "max": 4.0, "unit": "с",
-        "recommendation": "Проверить профиль экспозиции и соответствие материала."
-    },
-    "wash_time": {
-        "min": 3.0, "max": 8.0, "unit": "мин",
-        "recommendation": "Проверить регламент промывки, состояние и чистоту растворителя."
-    },
-}
-
-
-def evaluate_parameters(parameters: list[dict]) -> Evaluation:
-    if not parameters:
-        return Evaluation(
-            status="Недостаточно данных",
-            summary="Для оценки не переданы производственные параметры.",
-            findings=[]
-        )
-
-    findings = []
-    seen = set()
-
-    for parameter in parameters:
-        code = parameter["code"]
-        seen.add(code)
-        rule = LIMITS.get(code)
-        if rule is None:
-            continue
-
-        value = float(parameter["value"])
-        if not rule["min"] <= value <= rule["max"]:
-            findings.append(Finding(
-                parameter_code=code,
-                actual_value=value,
-                expected_range=f'{rule["min"]}–{rule["max"]} {rule["unit"]}',
-                severity="Предупреждение",
-                explanation=(
-                    f'Значение {value} {rule["unit"]} выходит за демонстрационный '
-                    f'диапазон {rule["min"]}–{rule["max"]} {rule["unit"]}.'
-                ),
-                recommendation=rule["recommendation"]
-            ))
-
-    missing = set(LIMITS) - seen
-    if missing:
-        return Evaluation(
-            status="Недостаточно данных",
-            summary="Отсутствуют параметры: " + ", ".join(sorted(missing)),
-            findings=findings
-        )
-
-    if findings:
-        return Evaluation(
-            status="Обнаружены отклонения",
-            summary=f"Выявлено отклонений: {len(findings)}.",
-            findings=findings
-        )
-
-    return Evaluation(
-        status="Соответствует",
-        summary="По проверенным демонстрационным правилам отклонений не выявлено.",
-        findings=[]
-    )
+def compare(value, ranges, unit):
+    """Возвращает статус и причину сравнения с единственным включительным диапазоном."""
+    if len(ranges) != 1:
+        return UNKNOWN, "Нет однозначного диапазона"
+    low, high = map(number, ranges[0])
+    if low is None or high is None or low > high:
+        return UNKNOWN, "Некорректные границы"
+    if not unit:
+        return UNKNOWN, "Неизвестная единица измерения"
+    actual = number(value)
+    if actual is None:
+        return UNKNOWN, "Нет достоверного числового измерения"
+    if actual < low or actual > high:
+        return DEVIATION, "Значение вне включительного диапазона"
+    return OK, "Включительные границы соблюдены"
