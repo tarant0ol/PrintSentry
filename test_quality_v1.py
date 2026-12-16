@@ -13,7 +13,7 @@ import curing_profile
 from models import (
     Base, DefectParameters, DefectType, Employees, EquipmentParameters, OrderProducts,
     ProductionStages, ProductionTasks, QualityResults, StageEquipment, StageParameters,
-    StageRequirements, Units, Equipment, EquipmentModels, Materials, MaterialBatches,
+    StageRequirements, Units, Equipment, EquipmentModels, EquipmentType, Materials, MaterialBatches,
 )
 from quality_engine import compare, DEVIATION, OK, UNKNOWN
 
@@ -82,6 +82,46 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertIsNone(rows[0]["профиль"]["версия"])
         self.assertEqual(rows[0]["статус"], UNKNOWN)
+
+    def test_prepare_curing_from_catalog(self):
+        """Для новой стадии фиксирует только полный профиль, без дублей и подмены истории."""
+        stage = self.stages[-1]
+        stage.start_time = stage.end_time = None
+        kind = EquipmentType(name="Учебная камера")
+        model = EquipmentModels(name="CureStation C2", equipment_type=kind)
+        assignment = StageEquipment(stage=stage, equipment=Equipment(equipment_model=model))
+        self.s.add(assignment)
+        material = Materials(name="Другая смола", manufacturer="Synthetic Materials Lab")
+        stage.task.material_batch = MaterialBatches(material=material)
+        self.s.flush()
+        args = (self.s, self.task, assignment.stage_equipment_id)
+        with self.assertRaises(ValueError):
+            repo.prepare_curing(*args)
+        material.name = "Standard Resin Grey"
+        for name, unit in curing_profile.PARAMETERS.items():
+            self.s.add(EquipmentParameters(name=name, unit=Units(designation=unit), equipment_type=kind))
+        legacy = StageRequirements(min_value=100, max_value=200)
+        assignment.stage_requirements.append(legacy)
+        with self.assertRaises(ValueError):
+            repo.prepare_curing(*args)
+        self.assertEqual(assignment.stage_requirements, [legacy])
+        assignment.stage_requirements.remove(legacy)
+        repo.prepare_curing(*args)
+        self.s.commit()
+        repo.prepare_curing(*args)
+        self.assertEqual(len(repo.history(self.s, self.task)), 1)
+        saved = repo.assigned_profile(stage, assignment)
+        self.assertEqual(saved["версия"], curing_profile.VERSION)
+        rows = assignment.stage_requirements
+        self.assertEqual({r.equipment_parameter.name: (r.min_value, r.max_value) for r in rows},
+                         {name: (low, high) for name, (_, low, high) in curing_profile.LIMITS.items()})
+        stage.start_time = rows[0].time + timedelta(minutes=1)
+        stage.end_time = stage.start_time + timedelta(minutes=15)
+        for r in rows:
+            assignment.stage_parameters.append(StageParameters(equipment_parameter=r.equipment_parameter,
+                value=str(r.min_value), time=stage.end_time))
+        self.s.flush()
+        self.assertEqual([r["статус"] for r in repo.assess(stage)], [OK] * 3)
 
     def test_deviation_refusal_and_retry(self):
         """Проверяет паузу, явный отказ и защиту от повторного события."""

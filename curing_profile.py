@@ -1,17 +1,19 @@
 """Учебный профиль контроля, не пресет управления установкой."""
 
 OPERATION = "УФ-отверждение"
-VERSION = "demo-cure-c2-v1"
+VERSION = "demo-cure-c2-v2"
 MATERIALS = {
     ("Synthetic Materials Lab", "Standard Resin Grey"),
     ("Advanced Polymer Lab", "Tough Resin Black"),
     ("Optical Materials Lab", "Transparent Resin"),
 }
-PARAMETERS = {
-    "UV curing duration": "min",
-    "Curing temperature": "°C",
-    "UV intensity": "W/cm2",
+# Синтетический рецепт из учебного набора, не регламент производителя.
+LIMITS = {
+    "UV curing duration": ("min", 5, 15),
+    "Curing temperature": ("°C", 25, 40),
+    "UV intensity": ("W/cm2", 2, 5),
 }
+PARAMETERS = {name: unit for name, (unit, _, _) in LIMITS.items()}
 
 
 def describe(stage, assignment):
@@ -20,12 +22,13 @@ def describe(stage, assignment):
     model = equipment.equipment_model if equipment else None
     batch = stage.task.material_batch
     material = batch.material if batch else None
-    applicable = bool(model and model.name == "CureStation C2" and material
+    applicable = bool(stage.stage_name == OPERATION and model and model.name == "CureStation C2" and material
                       and (material.manufacturer, material.name) in MATERIALS)
     return {
         "версия": VERSION if applicable else None,
         "установка": model.name if model else None,
         "материал": material.name if material else None,
         "производитель материала": material.manufacturer if material else None,
-        "источник": "Синтетические требования к назначению оборудования на начало стадии",
+        "источник": "Каталог учебных диапазонов PrintSentry",
+        "диапазоны": dict(LIMITS) if applicable else {},
     }

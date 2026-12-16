@@ -58,6 +58,22 @@ def replay(session):
         return
     task_id = st.selectbox("Проигрываемая позиция (1 экземпляр)", tasks, format_func=tasks.get)
     stages, checks, current, blocked = repo.route(session, task_id)
+    curing = next(stage for stage in stages if stage.stage_name == curing_profile.OPERATION)
+    if not curing.start_time and not curing.end_time:
+        for assignment in curing.stage_equipment:
+            if assignment.start_time or assignment.end_time or assignment.stage_requirements or assignment.stage_parameters:
+                continue
+            candidate = curing_profile.describe(curing, assignment)
+            with st.expander(f"Подготовить дозасветку · назначение №{assignment.stage_equipment_id}"):
+                if candidate["версия"]:
+                    st.caption(f"{candidate['версия']} · {candidate['установка']} · {candidate['материал']} · "
+                               f"{candidate['источник']}")
+                    for name, (unit, low, high) in candidate["диапазоны"].items():
+                        st.write(f"{name}: {low}–{high} {unit}")
+                    if st.button("Зафиксировать учебные требования", key=f"prepare-{assignment.stage_equipment_id}"):
+                        action(repo.prepare_curing, task_id, assignment.stage_equipment_id)
+                else:
+                    st.info("Для этой конфигурации нет учебного профиля.")
     employees = {e.employee_id: e.full_name or f"Сотрудник №{e.employee_id}"
                  for e in session.scalars(select(Employees))}
     defects = {d.defect_type_id: d.name or f"Тип №{d.defect_type_id}"
@@ -68,15 +84,15 @@ def replay(session):
         st.subheader(current.stage_name)
         if current.stage_name == curing_profile.OPERATION:
             for assignment in current.stage_equipment:
-                profile = curing_profile.describe(current, assignment)
+                profile = repo.assigned_profile(current, assignment)
                 st.write("Профиль дозасветки:", profile["версия"] or "не подобран",
                          "·", profile["установка"] or "установка неизвестна",
                          "·", profile["материал"] or "материал неизвестен")
-                if profile["версия"]:
+                if profile["версия"] and assignment.stage_requirements:
                     st.caption(profile["источник"])
                     for name, unit in curing_profile.PARAMETERS.items():
                         limits = [r for r in assignment.stage_requirements
-                                  if current.start_time and r.time and r.time <= current.start_time
+                                  if r.time and (not current.start_time or r.time <= current.start_time)
                                   and r.equipment_parameter and r.equipment_parameter.name == name
                                   and r.equipment_parameter.unit and r.equipment_parameter.unit.designation == unit]
                         bounds = (f"{limits[0].min_value}–{limits[0].max_value}"
@@ -91,6 +107,11 @@ def replay(session):
 
     for check in reversed(checks):
         data = repo.details(check)
+        if data["source"] == "profile":
+            saved = data["profile"]
+            st.caption(f"Дозасветка · назначение №{data['assignment']} · зафиксирован {saved['версия']} "
+                       f"для {saved['установка']} / {saved['материал']}")
+            continue
         origin = {"auto": "Автоматическая проверка", "manual": "Ручное наблюдение",
                   "repeat": "Повторный осмотр"}[data["source"]]
         active = data["state"] in (repo.OPEN, repo.TAKEN)

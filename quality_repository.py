@@ -8,6 +8,7 @@ import curing_profile
 from models import (
     DetectedDefects, InspectionTasks, OrderProducts, PredictedDefects, ProductionStages,
     ProductionTasks, QualityChecks, QualityResults, RiskEvidence, StageRiskAssessments,
+    EquipmentParameters, StageRequirements,
 )
 from quality_engine import compare, DEVIATION, OK, RULES_VERSION, UNKNOWN
 
@@ -61,13 +62,64 @@ def route(session, task_id, lock=False):
     return stages, checks, current, blocked
 
 
+def prepare_curing(session, task_id, assignment_id):
+    """Фиксирует учебные диапазоны пустого назначения до начала стадии в транзакции вызывающего кода."""
+    stages, checks, _, _ = route(session, task_id, lock=True)
+    stage = next(s for s in stages if s.stage_name == curing_profile.OPERATION)
+    assignment = next((a for a in stage.stage_equipment if a.stage_equipment_id == assignment_id), None)
+    if not assignment:
+        raise ValueError("Назначение оборудования не принадлежит дозасветке этого задания.")
+    if any(details(c).get("assignment") == assignment_id and details(c)["source"] == "profile"
+           for c in checks):
+        return
+    if (stage.start_time or stage.end_time or assignment.start_time or assignment.end_time
+            or assignment.stage_requirements or assignment.stage_parameters):
+        raise ValueError("Назначение уже содержит историю или требования; они не будут изменены.")
+    profile = curing_profile.describe(stage, assignment)
+    if not profile["версия"]:
+        raise ValueError("Нет учебного профиля для этой конфигурации.")
+    type_id = assignment.equipment.equipment_model.equipment_type_id
+    if type_id is None:
+        raise ValueError("Не задан тип оборудования.")
+    parameters = session.scalars(select(EquipmentParameters).where(
+        EquipmentParameters.equipment_type_id == type_id)).all()
+    requirements = []
+    now = datetime.now()
+    for name, (unit, low, high) in profile["диапазоны"].items():
+        matches = [p for p in parameters if p.name == name and p.unit and p.unit.designation == unit]
+        if len(matches) != 1:
+            raise ValueError(f"Нет однозначного параметра {name} ({unit}) для данного оборудования.")
+        requirements.append(StageRequirements(equipment_parameter=matches[0], min_value=low,
+                                              max_value=high, time=now))
+    assignment.stage_requirements.extend(requirements)
+    new_check(session, stage, "profile", "Профиль зафиксирован", assignment=assignment_id, profile=profile)
+    session.flush()
+
+
+def assigned_profile(stage, assignment):
+    """Читает сохранённую версию; для прежних назначений возвращает описание исторических требований."""
+    for check in stage.quality_checks:
+        if (check.comment or "").startswith(TAG):
+            data = details(check)
+            if data["source"] == "profile" and data["assignment"] == assignment.stage_equipment_id:
+                return data["profile"]
+    profile = curing_profile.describe(stage, assignment)
+    profile.pop("диапазоны")
+    profile["версия"] = "demo-cure-c2-v1" if profile["версия"] and assignment.stage_requirements else None
+    profile["источник"] = "Ранее записанные требования стадии, не назначены каталогом"
+    return profile
+
+
 def assess(stage):
     """Сравнивает доступные к завершению стадии измерения с требованиями и возвращает основания оценки."""
     rows = []
     for assignment in stage.stage_equipment:
-        profile = curing_profile.describe(stage, assignment) if stage.stage_name == curing_profile.OPERATION else None
+        profile = assigned_profile(stage, assignment) if stage.stage_name == curing_profile.OPERATION else None
+        units = curing_profile.PARAMETERS
+        if profile and "диапазоны" in profile:
+            units = {name: spec[0] for name, spec in profile["диапазоны"].items()}
         if profile and not profile["версия"]:
-            rows.append({"статус": UNKNOWN, "причина": "Нет профиля для установки и материала",
+            rows.append({"статус": UNKNOWN, "причина": "Нет применимого профиля или зафиксированных требований",
                          "профиль": profile, "назначение": assignment.stage_equipment_id})
             continue
         groups = {}
@@ -95,7 +147,7 @@ def assess(stage):
             for sample in values or [None]:
                 value = sample.value if sample else None
                 status, reason = compare(value, bounds, unit)
-                if profile and name in curing_profile.PARAMETERS and unit != curing_profile.PARAMETERS[name]:
+                if profile and name in units and unit != units[name]:
                     status, reason = UNKNOWN, "Единица измерения не совпадает с профилем"
                 if (sample and not sample.time) or any(not r.time for r in limits):
                     status, reason = UNKNOWN, "Неизвестно время измерения или требования"
@@ -110,7 +162,7 @@ def assess(stage):
                              "требование": limits[0].stage_requirement_id if len(limits) == 1 else None,
                              "возможные дефекты": candidates})
         if profile:
-            for name in sorted(curing_profile.PARAMETERS.keys() - seen_names):
+            for name in sorted(units.keys() - seen_names):
                 rows.append({"параметр": name, "статус": UNKNOWN, "профиль": profile,
                              "причина": "Обязательный параметр профиля отсутствует"})
     return rows or [{"статус": UNKNOWN, "причина": "Нет профиля стадии"}]
@@ -118,7 +170,7 @@ def assess(stage):
 
 def new_check(session, stage, source, state, **fields):
     """Добавляет проверку в сессию и создаёт задание на осмотр, если он назначен."""
-    check = QualityChecks(stage_id=stage.stage_id, check_date=datetime.now())
+    check = QualityChecks(stage=stage, check_date=datetime.now())
     save_details(check, {"source": source, "state": state, **fields})
     session.add(check)
     if state == OPEN:
@@ -205,6 +257,5 @@ def report(session, task_id, stage_id, employee, outcome, defect_ids, note, toke
     if not stage or not stage.start_time or not defect_ids or not note.strip() or outcome not in OUTCOMES[1:]:
         raise ValueError("Выберите начатую стадию, тип наблюдаемого дефекта, результат и опишите наблюдение.")
     check = new_check(session, stage, "manual", OPEN, request=token)
-    check.stage = stage
     session.flush()
     finish(session, check, employee, outcome, defect_ids, note)
